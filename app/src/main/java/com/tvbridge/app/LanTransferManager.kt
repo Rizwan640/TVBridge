@@ -14,6 +14,7 @@ import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -43,6 +44,7 @@ object LanTransferManager {
     val state = mutableState.asStateFlow()
     @Volatile private var started = false
     @Volatile private var acceptIncoming: Boolean? = null
+    private val decisionLock = Object()
     private var server: ServerSocket? = null
     private var nsd: NsdManager? = null
     private var registration: NsdManager.RegistrationListener? = null
@@ -81,9 +83,9 @@ object LanTransferManager {
     }
 
     fun approveIncoming(approved: Boolean) {
-        synchronized(this) {
+        synchronized(decisionLock) {
             acceptIncoming = approved
-            (this as java.lang.Object).notifyAll()
+            decisionLock.notifyAll()
         }
     }
 
@@ -202,11 +204,11 @@ object LanTransferManager {
                 val name = safeName(input.readUTF())
                 val size = input.readLong()
                 if (size < 0) return
-                synchronized(this) {
+                synchronized(decisionLock) {
                     acceptIncoming = null
                     mutableState.value = mutableState.value.copy(incomingName = name, incomingSize = size, status = "Incoming file request", busy = true, progress = 0, transferred = 0, total = size)
                     val deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(60)
-                    while (acceptIncoming == null && System.currentTimeMillis() < deadline) (this as java.lang.Object).wait(500)
+                    while (acceptIncoming == null && System.currentTimeMillis() < deadline) decisionLock.wait(500)
                     val approved = acceptIncoming == true
                     acceptIncoming = null
                     if (!approved) {
@@ -220,7 +222,8 @@ object LanTransferManager {
                 val digest = MessageDigest.getInstance("SHA-256")
                 var received = 0L
                 try {
-                    appContext.contentResolver.openOutputStream(target, "w")?.use { fileOut ->
+                    val destination = if (target.scheme == "file") FileOutputStream(File(target.path!!)) else appContext.contentResolver.openOutputStream(target, "w")
+                    destination?.use { fileOut ->
                         val buffer = ByteArray(CHUNK)
                         while (received < size) {
                             val wanted = minOf(buffer.size.toLong(), size - received).toInt()
@@ -238,7 +241,7 @@ object LanTransferManager {
                     output.writeUTF("DONE"); output.flush()
                     mutableState.value = mutableState.value.copy(status = "Received successfully — saved in Downloads/TVBridge.", progress = 100, transferred = size, incomingName = null, busy = false)
                 } catch (e: Exception) {
-                    try { appContext.contentResolver.delete(target, null, null) } catch (_: Exception) {}
+                    try { if (target.scheme == "file") File(target.path!!).delete() else appContext.contentResolver.delete(target, null, null) } catch (_: Exception) {}
                     throw e
                 }
             } catch (e: Exception) {
