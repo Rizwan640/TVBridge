@@ -44,14 +44,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestLanPermissionIfNeeded() {
-        val permission = when {
-            Build.VERSION.SDK_INT >= 33 -> Manifest.permission.NEARBY_WIFI_DEVICES
-            Build.VERSION.SDK_INT >= 23 -> Manifest.permission.ACCESS_FINE_LOCATION
-            else -> null
-        }
-        if (permission != null && ContextCompat.checkSelfPermission(this, permission) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(permission), 501)
-        }
+        val permissions = buildList {
+            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.NEARBY_WIFI_DEVICES)
+            else if (Build.VERSION.SDK_INT >= 23) add(Manifest.permission.ACCESS_FINE_LOCATION)
+            if (Build.VERSION.SDK_INT in 23..28) add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+        if (permissions.isNotEmpty()) requestPermissions(permissions.toTypedArray(), 501)
     }
 
     override fun onDestroy() {
