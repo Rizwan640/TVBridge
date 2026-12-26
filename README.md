@@ -5,7 +5,9 @@ TVBridge is a new Android mobile + Android TV file-sharing project.
 ## Current scaffold (v0.1.0)
 - One Android app entry point for phone and Android TV launchers.
 - Responsive Compose layout for narrow and wide screens.
-- Locally persisted human-readable device ID (`TVB-XXXX-XXXX`).
+- Android Keystore-backed EC P-256 identity key (non-exportable private key).
+- Human-readable device address derived from the SHA-256 public-key fingerprint (`TVB-XXXX-XXXX-XXXX`).
+- Challenge-signing helper for future authenticated server registration.
 - Receiver address input with format validation.
 - Dark, minimal interface with warm gold accent.
 
@@ -22,7 +24,7 @@ This is an early UI/identity scaffold, **not a working transfer application yet*
 7. UX: transfer queue, pause/resume/cancel, retry, storage checks, TV remote navigation.
 
 ## Identity caveat
-The current ID is persisted in app-private preferences and survives normal launches and app updates. Clearing app data or reinstalling can remove it. A recoverable permanent identity requires a secure account/recovery mechanism and server-side registration.
+The current address is derived from a non-exportable EC P-256 key stored in Android Keystore. It remains stable across normal launches and app updates as long as the Keystore key remains available. Clearing app data or uninstalling the app can remove the app-scoped key on typical Android devices, which changes the address if a new key is generated. This is not yet cross-device or reinstall recovery. That requires a secure account/recovery mechanism and server-side registration. The 60-bit readable fingerprint is an identifier, not an authentication secret; future server registration must verify a signed one-time challenge and enforce uniqueness.
 
 ## Build
 Open this folder in Android Studio with JDK 17 and Android SDK 35, then sync Gradle and build the `app` module.
