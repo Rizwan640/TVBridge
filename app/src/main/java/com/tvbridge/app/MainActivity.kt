@@ -163,7 +163,7 @@ fun TVBridgeApp() {
                             Text("${lan.progress}%  •  ${formatBytes(lan.transferred)} / ${formatBytes(lan.total)}", fontWeight = FontWeight.Medium)
                             LinearProgressIndicator(progress = { lan.progress / 100f }, modifier = Modifier.fillMaxWidth(), color = Gold)
                             Text(
-                                "Estimated time left: ${lan.remainingSeconds?.let { formatDuration(it) } ?: "Calculating…"}",
+                                "Time remaining (estimate): ${lan.remainingSeconds?.let { formatDuration(it) } ?: "Calculating…"}",
                                 color = Gold, fontSize = 13.sp, fontWeight = FontWeight.Medium
                             )
                             if (lan.speedBytesPerSecond > 0) {
