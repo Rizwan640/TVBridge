@@ -1,30 +1,35 @@
 # TVBridge
 
-TVBridge is a new Android mobile + Android TV file-sharing project.
+TVBridge is an Android phone + Android TV file-sharing app.
 
-## Current scaffold (v0.1.0)
-- One Android app entry point for phone and Android TV launchers.
-- Responsive Compose layout for narrow and wide screens.
-- Android Keystore-backed EC P-256 identity key (non-exportable private key).
-- Human-readable device address derived from the SHA-256 public-key fingerprint (`TVB-XXXX-XXXX-XXXX`).
-- Challenge-signing helper for future authenticated server registration.
-- Receiver address input with format validation.
-- Dark, minimal interface with warm gold accent.
+## Current implementation (v0.2.0 LAN preview)
+- Android Keystore-backed EC P-256 installation identity and readable TVB address.
+- Same-Wi-Fi device discovery and service advertisement using Android NSD.
+- Direct TCP transfer between discovered TVBridge devices.
+- Receiver-side Accept / Reject prompt (60-second request window).
+- Single-file transfer using Android's document picker.
+- Live byte and percentage progress on sender and receiver.
+- SHA-256 file-integrity verification.
+- Android 10+ receiver saves to the public `Downloads/TVBridge` folder.
+- Android 6–9 fallback saves in the app-specific external Downloads/TVBridge folder.
 
-## Important status
-This is an early UI/identity scaffold, **not a working transfer application yet**. The Connect button currently validates the address format only. No online registry, signalling server, STUN/TURN, pairing, or file transfer is connected yet.
+## Current limitations — not a finished release
+- This is the first LAN-transfer milestone. Both devices must have TVBridge open, remain on the same Wi-Fi network, and be reachable from each other. Some guest Wi-Fi networks/router client-isolation settings block device-to-device traffic.
+- Only one file is sent per request. Queue, multi-select, pause/resume, retry, transfer history, and background receiving are not implemented yet.
+- The LAN protocol currently uses a direct TCP socket and SHA-256 integrity checking; payload encryption and peer authentication are not yet implemented. Use trusted Wi-Fi only until the secure transport stage is complete.
+- Internet/remote transfer, signalling, STUN/TURN, and permanent online presence are not implemented. Supabase integration is intentionally postponed.
+- Android TV remote navigation and TV-specific testing still need validation.
+- Progress is based on acknowledged chunks; speed and remaining-time display are planned for a later UI pass.
 
-## Planned architecture
-1. Device identity: Android Keystore-backed keypair; server stores public key and device presence.
-2. Registry/API: register and resolve permanent TVBridge IDs.
-3. Signalling: authenticated connection requests and receiver approval.
-4. Connectivity: WebRTC ICE with STUN; TURN relay fallback when direct P2P is unavailable.
-5. Transfer: encrypted chunked streaming, checksums, resumable transfer manifests, bounded disk buffering.
-6. Storage: Android Photo Picker / SAF on sender; app-selected destination on receiver.
-7. UX: transfer queue, pause/resume/cancel, retry, storage checks, TV remote navigation.
+## Planned next stages
+1. Test and harden LAN discovery/transfer across phone and Android TV.
+2. Add authenticated/encrypted transport, multi-file queue, pause/resume/cancel/retry, and transfer history.
+3. Add foreground/background receiving and robust notification handling.
+4. Add Internet transfer with signalling and TURN relay configuration.
+5. Complete Android TV remote-focused UI and release validation.
 
 ## Identity caveat
-The current address is derived from a non-exportable EC P-256 key stored in Android Keystore. It remains stable across normal launches and app updates as long as the Keystore key remains available. Clearing app data or uninstalling the app can remove the app-scoped key on typical Android devices, which changes the address if a new key is generated. This is not yet cross-device or reinstall recovery. That requires a secure account/recovery mechanism and server-side registration. The 60-bit readable fingerprint is an identifier, not an authentication secret; future server registration must verify a signed one-time challenge and enforce uniqueness.
+The device address is derived from a non-exportable EC P-256 key in Android Keystore. It remains stable across normal launches and app updates while the key remains available. Clearing app data or uninstalling may remove the key and change the address. The address is an identifier, not a secret or proof of identity.
 
 ## Build
-Open this folder in Android Studio with JDK 17 and Android SDK 35, then sync Gradle and build the `app` module.
+The GitHub Actions workflow builds a debug APK using JDK 17 and Android SDK 35. Debug APKs are available as the `TVBridge-debug` artifact in the Actions run.
