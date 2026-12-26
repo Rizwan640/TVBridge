@@ -38,7 +38,9 @@ object LanTransferManager {
     private const val PORT = 45872
     private const val SERVICE_TYPE = "_tvbridge._tcp."
     private const val MAGIC = "TVB1"
-    private const val CHUNK = 64 * 1024
+    private const val CHUNK = 256 * 1024
+    private const val ACK_BATCH = 2L * 1024L * 1024L
+    private const val SOCKET_BUFFER = 1024 * 1024
     private val executor = Executors.newCachedThreadPool()
     private val mutableState = MutableStateFlow(LanUiState())
     val state = mutableState.asStateFlow()
@@ -150,10 +152,13 @@ object LanTransferManager {
             mutableState.value = mutableState.value.copy(status = "Connecting to ${peer.name}…", busy = true, progress = 0, transferred = 0, total = size)
             try {
                 Socket().use { socket ->
+                    socket.tcpNoDelay = false
+                    socket.sendBufferSize = SOCKET_BUFFER
+                    socket.receiveBufferSize = SOCKET_BUFFER
                     socket.connect(java.net.InetSocketAddress(peer.host, peer.port), 8000)
-                    socket.soTimeout = 90_000
-                    val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
-                    val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
+                    socket.soTimeout = 180_000
+                    val input = DataInputStream(BufferedInputStream(socket.getInputStream(), SOCKET_BUFFER))
+                    val output = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), SOCKET_BUFFER))
                     output.writeUTF(MAGIC)
                     output.writeUTF(displayName.take(240))
                     output.writeLong(size)
@@ -166,12 +171,19 @@ object LanTransferManager {
                     source.use { stream ->
                         val buffer = ByteArray(CHUNK)
                         while (sent < size) {
-                            val read = stream.read(buffer, 0, minOf(buffer.size.toLong(), size - sent).toInt())
-                            if (read < 0) break
-                            output.write(buffer, 0, read)
+                            var batchBytes = 0L
+                            val batchTarget = minOf(ACK_BATCH, size - sent)
+                            while (batchBytes < batchTarget) {
+                                val wanted = minOf(buffer.size.toLong(), batchTarget - batchBytes).toInt()
+                                val read = stream.read(buffer, 0, wanted)
+                                if (read < 0) break
+                                output.write(buffer, 0, read)
+                                digest.update(buffer, 0, read)
+                                sent += read
+                                batchBytes += read
+                            }
+                            if (batchBytes == 0L) break
                             output.flush()
-                            digest.update(buffer, 0, read)
-                            sent += read
                             val acknowledged = input.readLong()
                             mutableState.value = mutableState.value.copy(
                                 status = "Sending to ${peer.name}",
@@ -198,8 +210,12 @@ object LanTransferManager {
     private fun receive(socket: Socket) {
         socket.use {
             try {
-                val input = DataInputStream(BufferedInputStream(it.getInputStream()))
-                val output = DataOutputStream(BufferedOutputStream(it.getOutputStream()))
+                it.tcpNoDelay = false
+                it.sendBufferSize = SOCKET_BUFFER
+                it.receiveBufferSize = SOCKET_BUFFER
+                it.soTimeout = 180_000
+                val input = DataInputStream(BufferedInputStream(it.getInputStream(), SOCKET_BUFFER))
+                val output = DataOutputStream(BufferedOutputStream(it.getOutputStream(), SOCKET_BUFFER))
                 if (input.readUTF() != MAGIC) return
                 val name = safeName(input.readUTF())
                 val size = input.readLong()
@@ -223,16 +239,29 @@ object LanTransferManager {
                 var received = 0L
                 try {
                     val destination = if (target.scheme == "file") FileOutputStream(File(target.path!!)) else appContext.contentResolver.openOutputStream(target, "w")
-                    destination?.use { fileOut ->
-                        val buffer = ByteArray(CHUNK)
-                        while (received < size) {
-                            val wanted = minOf(buffer.size.toLong(), size - received).toInt()
-                            input.readFully(buffer, 0, wanted)
-                            fileOut.write(buffer, 0, wanted)
-                            digest.update(buffer, 0, wanted)
-                            received += wanted
-                            output.writeLong(received); output.flush()
-                            mutableState.value = mutableState.value.copy(transferred = received, progress = if (size > 0) (received * 100 / size).toInt() else 100, status = "Receiving $name")
+                    destination?.let { raw ->
+                        BufferedOutputStream(raw, SOCKET_BUFFER).use { fileOut ->
+                            val buffer = ByteArray(CHUNK)
+                            while (received < size) {
+                                var batchBytes = 0L
+                                val batchTarget = minOf(ACK_BATCH, size - received)
+                                while (batchBytes < batchTarget) {
+                                    val wanted = minOf(buffer.size.toLong(), batchTarget - batchBytes).toInt()
+                                    input.readFully(buffer, 0, wanted)
+                                    fileOut.write(buffer, 0, wanted)
+                                    digest.update(buffer, 0, wanted)
+                                    received += wanted
+                                    batchBytes += wanted
+                                    mutableState.value = mutableState.value.copy(
+                                        transferred = received,
+                                        progress = if (size > 0) (received * 100 / size).toInt() else 100,
+                                        status = "Receiving $name"
+                                    )
+                                }
+                                fileOut.flush()
+                                output.writeLong(received)
+                                output.flush()
+                            }
                         }
                     } ?: error("Cannot open Downloads file.")
                     val expected = input.readUTF()
