@@ -1,18 +1,23 @@
 package com.tvbridge.app
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.database.Cursor
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,9 +26,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 
 private val Bg = Color(0xFF101010)
 private val Panel = Color(0xFF1B1B1B)
@@ -33,7 +38,26 @@ private val Muted = Color(0xFF9A9A9A)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestLanPermissionIfNeeded()
+        LanTransferManager.start(this)
         setContent { TVBridgeApp() }
+    }
+
+    private fun requestLanPermissionIfNeeded() {
+        val permission = when {
+            Build.VERSION.SDK_INT >= 33 -> Manifest.permission.NEARBY_WIFI_DEVICES
+            Build.VERSION.SDK_INT >= 23 -> Manifest.permission.ACCESS_FINE_LOCATION
+            else -> null
+        }
+        if (permission != null && ContextCompat.checkSelfPermission(this, permission) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(permission), 501)
+        }
+    }
+
+    override fun onDestroy() {
+        // Keep the receiver active while this activity is alive; stop when the app is closed.
+        if (isFinishing) LanTransferManager.stop()
+        super.onDestroy()
     }
 }
 
@@ -41,119 +65,136 @@ class MainActivity : ComponentActivity() {
 fun TVBridgeApp() {
     val context = LocalContext.current
     val deviceId = remember { DeviceIdentity.getOrCreate().deviceId }
-    var receiverAddress by remember { mutableStateOf("") }
-    var message by remember { mutableStateOf("Internet connection service is not configured yet.") }
+    val lan by LanTransferManager.state.collectAsState()
+    var selectedUri by remember { mutableStateOf<Uri?>(null) }
+    var selectedName by remember { mutableStateOf("") }
+    var selectedSize by remember { mutableLongStateOf(0L) }
+
+    val filePicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            selectedUri = uri
+            val info = queryFileInfo(context, uri)
+            selectedName = info.first
+            selectedSize = info.second
+        }
+    }
 
     MaterialTheme(
         colorScheme = darkColorScheme(
-            primary = Gold,
-            background = Bg,
-            surface = Panel,
-            onPrimary = Color.Black,
-            onBackground = Color.White,
-            onSurface = Color.White
+            primary = Gold, background = Bg, surface = Panel,
+            onPrimary = Color.Black, onBackground = Color.White, onSurface = Color.White
         )
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize().background(Bg)) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(Bg)) {
             val wide = maxWidth >= 700.dp
             Column(
-                modifier = Modifier.fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(if (wide) 40.dp else 20.dp),
-                verticalArrangement = Arrangement.spacedBy(if (wide) 24.dp else 18.dp)
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(if (wide) 36.dp else 18.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Tv, null, tint = Gold, modifier = Modifier.size(if (wide) 42.dp else 32.dp))
-                    Spacer(Modifier.width(12.dp))
+                    Icon(Icons.Default.Tv, null, tint = Gold, modifier = Modifier.size(34.dp))
+                    Spacer(Modifier.width(10.dp))
                     Column {
-                        Text("TVBridge", fontSize = if (wide) 30.sp else 24.sp, fontWeight = FontWeight.Bold)
-                        Text("Move your media. Across your screens.", color = Muted, fontSize = 13.sp)
+                        Text("TVBridge", fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                        Text("Same Wi-Fi file sharing", color = Muted, fontSize = 12.sp)
                     }
                 }
-                if (wide) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                        DeviceCard(deviceId, Modifier.weight(1f))
-                        ConnectCard(receiverAddress, { receiverAddress = it }, message, { message = it }, Modifier.weight(1f))
-                    }
-                } else {
-                    DeviceCard(deviceId, Modifier.fillMaxWidth())
-                    ConnectCard(receiverAddress, { receiverAddress = it }, message, { message = it }, Modifier.fillMaxWidth())
-                }
-                Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(20.dp)) {
-                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("How it will work", fontWeight = FontWeight.SemiBold, color = Gold)
-                        Text("1. Install TVBridge on your phone and Android TV.")
-                        Text("2. Copy the TV's permanent TVBridge ID.")
-                        Text("3. Enter that ID on your phone and request a secure connection.")
-                        Text("4. Select photos or videos and send them.")
-                        Text("Large transfers will use resumable chunks; no fixed app-level file-size cap is planned.")
+
+                Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Text("THIS DEVICE", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("Your TVBridge address", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                        Text(deviceId, color = Gold, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+                        Text("Installation identity stored in Android Keystore.", color = Muted, fontSize = 12.sp)
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        OutlinedButton(onClick = { clipboard.setPrimaryClip(android.content.ClipData.newPlainText("TVBridge ID", deviceId)) }) {
+                            Icon(Icons.Default.ContentCopy, null); Spacer(Modifier.width(7.dp)); Text("Copy address")
+                        }
                     }
                 }
-                Text("TVBridge • Early development build • v0.1.0", color = Muted, fontSize = 11.sp)
+
+                Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("NEARBY DEVICES", color = Gold, fontWeight = FontWeight.SemiBold)
+                        Text(lan.status, color = Muted, fontSize = 12.sp)
+                        if (lan.peers.isEmpty()) {
+                            Text("No other TVBridge device found yet. Install and open TVBridge on another device connected to the same Wi-Fi.", color = Muted, fontSize = 13.sp)
+                        } else {
+                            lan.peers.forEach { peer ->
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(peer.name, fontWeight = FontWeight.Medium)
+                                        Text(peer.host.hostAddress ?: "Local device", color = Muted, fontSize = 11.sp)
+                                    }
+                                    Button(enabled = !lan.busy, onClick = { filePicker.launch("*/*") }) {
+                                        Text("Choose file")
+                                    }
+                                }
+                                if (selectedUri != null) {
+                                    Text("Selected: $selectedName", color = Muted, fontSize = 12.sp)
+                                    Button(enabled = !lan.busy, onClick = {
+                                        LanTransferManager.sendFile(peer, selectedUri!!, selectedName, selectedSize)
+                                    }, modifier = Modifier.fillMaxWidth()) { Text("Send to ${peer.name}") }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (lan.incomingName != null) {
+                    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
+                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("INCOMING FILE REQUEST", color = Gold, fontWeight = FontWeight.Bold)
+                            Text(lan.incomingName!!, fontWeight = FontWeight.SemiBold)
+                            Text(formatBytes(lan.incomingSize), color = Muted, fontSize = 12.sp)
+                            Text("Accept this file from the nearby device?", color = Muted, fontSize = 12.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(onClick = { LanTransferManager.approveIncoming(true) }, modifier = Modifier.weight(1f)) { Text("Accept") }
+                                OutlinedButton(onClick = { LanTransferManager.approveIncoming(false) }, modifier = Modifier.weight(1f)) { Text("Reject") }
+                            }
+                        }
+                    }
+                }
+
+                if (lan.busy || lan.progress > 0) {
+                    Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(18.dp)) {
+                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                            Text("TRANSFER PROGRESS", color = Gold, fontWeight = FontWeight.SemiBold)
+                            Text("${lan.progress}%  •  ${formatBytes(lan.transferred)} / ${formatBytes(lan.total)}", fontWeight = FontWeight.Medium)
+                            LinearProgressIndicator(progress = { lan.progress / 100f }, modifier = Modifier.fillMaxWidth(), color = Gold)
+                        }
+                    }
+                }
+
+                Text("Files are saved to Downloads/TVBridge on Android 10+. Local transfers use a checksum to verify file integrity. Keep both devices awake and on the same Wi-Fi.", color = Muted, fontSize = 11.sp)
+                Text("TVBridge • LAN transfer preview • v0.2.0", color = Muted, fontSize = 10.sp)
             }
         }
     }
 }
 
-@Composable
-private fun DeviceCard(id: String, modifier: Modifier = Modifier) {
-    Card(modifier, colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(20.dp)) {
-        Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("THIS DEVICE", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            Text("Your TVBridge address", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-            Text(id, color = Gold, fontSize = 27.sp, fontWeight = FontWeight.Bold)
-            Text("Generated from this device's Android Keystore public key. Keep this installation's app data safe.", color = Muted, fontSize = 12.sp)
-            val context = LocalContext.current
-            OutlinedButton(onClick = {
-                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("TVBridge ID", id))
-            }) {
-                Icon(Icons.Default.ContentCopy, null)
-                Spacer(Modifier.width(8.dp))
-                Text("Copy address")
-            }
+private fun queryFileInfo(context: Context, uri: Uri): Pair<String, Long> {
+    var name = "shared-file"
+    var size = 0L
+    val cursor: Cursor? = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+    cursor?.use {
+        if (it.moveToFirst()) {
+            val nameIndex = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            val sizeIndex = it.getColumnIndex(OpenableColumns.SIZE)
+            if (nameIndex >= 0) name = it.getString(nameIndex) ?: name
+            if (sizeIndex >= 0 && !it.isNull(sizeIndex)) size = it.getLong(sizeIndex)
         }
     }
+    return name to size
 }
 
-@Composable
-private fun ConnectCard(
-    address: String,
-    onAddressChange: (String) -> Unit,
-    message: String,
-    onMessageChange: (String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Card(modifier, colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(20.dp)) {
-        Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("CONNECT TO A DEVICE", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            Text("Enter receiver address", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-            OutlinedTextField(
-                value = address,
-                onValueChange = { onAddressChange(it.uppercase()) },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("TVB-XXXX-XXXX-XXXX") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
-                leadingIcon = { Icon(Icons.Default.Link, null) },
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Gold,
-                    focusedLabelColor = Gold,
-                    cursorColor = Gold
-                )
-            )
-            Button(onClick = {
-                onMessageChange(
-                    if (address.matches(Regex("TVB-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}")))
-                        "Address format looks valid. Secure online connection service is the next implementation step."
-                    else "Enter an address in the format TVB-XXXX-XXXX-XXXX."
-                )
-            }, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.Link, null)
-                Spacer(Modifier.width(8.dp))
-                Text("Connect")
-            }
-            Text(message, color = Muted, fontSize = 12.sp)
-        }
-    }
+private fun formatBytes(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024) return String.format("%.1f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024) return String.format("%.1f MB", mb)
+    return String.format("%.2f GB", mb / 1024.0)
 }
