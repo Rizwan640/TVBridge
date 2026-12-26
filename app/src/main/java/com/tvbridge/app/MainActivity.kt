@@ -162,6 +162,13 @@ fun TVBridgeApp() {
                             Text("TRANSFER PROGRESS", color = Gold, fontWeight = FontWeight.SemiBold)
                             Text("${lan.progress}%  •  ${formatBytes(lan.transferred)} / ${formatBytes(lan.total)}", fontWeight = FontWeight.Medium)
                             LinearProgressIndicator(progress = { lan.progress / 100f }, modifier = Modifier.fillMaxWidth(), color = Gold)
+                            Text(
+                                "Estimated time left: ${lan.remainingSeconds?.let { formatDuration(it) } ?: "Calculating…"}",
+                                color = Gold, fontSize = 13.sp, fontWeight = FontWeight.Medium
+                            )
+                            if (lan.speedBytesPerSecond > 0) {
+                                Text("Speed: ${formatBytes(lan.speedBytesPerSecond)}/s", color = Muted, fontSize = 11.sp)
+                            }
                         }
                     }
                 }
@@ -186,6 +193,18 @@ private fun queryFileInfo(context: Context, uri: Uri): Pair<String, Long> {
         }
     }
     return name to size
+}
+
+private fun formatDuration(seconds: Long): String {
+    val safe = seconds.coerceAtLeast(0L)
+    val hours = safe / 3600L
+    val minutes = (safe % 3600L) / 60L
+    val secs = safe % 60L
+    return when {
+        hours > 0 -> "${hours}h ${minutes}m"
+        minutes > 0 -> "${minutes}m ${secs}s"
+        else -> "${secs}s"
+    }
 }
 
 private fun formatBytes(bytes: Long): String {
