@@ -1,6 +1,5 @@
 package com.tvbridge.app
 
-import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -24,7 +23,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.util.UUID
 
 private val Bg = Color(0xFF101010)
 private val Panel = Color(0xFF1B1B1B)
@@ -38,20 +36,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun getOrCreateDeviceId(context: Context): String {
-    val prefs = context.getSharedPreferences("tvbridge_identity", Context.MODE_PRIVATE)
-    val saved = prefs.getString("device_id", null)
-    if (saved != null) return saved
-    val raw = UUID.randomUUID().toString().replace("-", "").uppercase()
-    val id = "TVB-${raw.substring(0, 4)}-${raw.substring(4, 8)}"
-    prefs.edit().putString("device_id", id).apply()
-    return id
-}
-
 @Composable
 fun TVBridgeApp() {
     val context = LocalContext.current
-    val deviceId = remember { getOrCreateDeviceId(context) }
+    val deviceId = remember { DeviceIdentity.getOrCreate().deviceId }
     var receiverAddress by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("Internet connection service is not configured yet.") }
 
@@ -113,7 +101,7 @@ private fun DeviceCard(id: String, modifier: Modifier = Modifier) {
             Text("THIS DEVICE", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             Text("Your TVBridge address", fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
             Text(id, color = Gold, fontSize = 27.sp, fontWeight = FontWeight.Bold)
-            Text("Saved on this installation. It remains the same across normal app launches and updates.", color = Muted, fontSize = 12.sp)
+            Text("Generated from this device's Android Keystore public key. Keep this installation's app data safe.", color = Muted, fontSize = 12.sp)
             val context = LocalContext.current
             OutlinedButton(onClick = {
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -143,7 +131,7 @@ private fun ConnectCard(
                 value = address,
                 onValueChange = { onAddressChange(it.uppercase()) },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("TVB-XXXX-XXXX") },
+                placeholder = { Text("TVB-XXXX-XXXX-XXXX") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                 leadingIcon = { Icon(Icons.Default.Link, null) },
@@ -155,9 +143,9 @@ private fun ConnectCard(
             )
             Button(onClick = {
                 onMessageChange(
-                    if (address.matches(Regex("TVB-[A-Z0-9]{4}-[A-Z0-9]{4}")))
+                    if (address.matches(Regex("TVB-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}")))
                         "Address format looks valid. Secure online connection service is the next implementation step."
-                    else "Enter an address in the format TVB-XXXX-XXXX."
+                    else "Enter an address in the format TVB-XXXX-XXXX-XXXX."
                 )
             }, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Default.Link, null)
