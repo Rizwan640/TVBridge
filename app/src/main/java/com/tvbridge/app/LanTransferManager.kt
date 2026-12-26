@@ -31,6 +31,8 @@ data class LanUiState(
     val progress: Int = 0,
     val transferred: Long = 0,
     val total: Long = 0,
+    val speedBytesPerSecond: Long = 0,
+    val remainingSeconds: Long? = null,
     val busy: Boolean = false
 )
 
@@ -38,9 +40,10 @@ object LanTransferManager {
     private const val PORT = 45872
     private const val SERVICE_TYPE = "_tvbridge._tcp."
     private const val MAGIC = "TVB1"
-    private const val CHUNK = 256 * 1024
-    private const val ACK_BATCH = 2L * 1024L * 1024L
-    private const val SOCKET_BUFFER = 1024 * 1024
+    // Larger streaming windows reduce stop-and-wait round trips on fast LAN links.
+    private const val CHUNK = 1024 * 1024
+    private const val ACK_BATCH = 16L * 1024L * 1024L
+    private const val SOCKET_BUFFER = 4 * 1024 * 1024
     private val executor = Executors.newCachedThreadPool()
     private val mutableState = MutableStateFlow(LanUiState())
     val state = mutableState.asStateFlow()
@@ -168,6 +171,7 @@ object LanTransferManager {
                     val source = appContext.contentResolver.openInputStream(uri) ?: error("Cannot read selected file.")
                     val digest = MessageDigest.getInstance("SHA-256")
                     var sent = 0L
+                    val transferStartedAt = System.currentTimeMillis()
                     source.use { stream ->
                         val buffer = ByteArray(CHUNK)
                         while (sent < size) {
@@ -188,7 +192,9 @@ object LanTransferManager {
                             mutableState.value = mutableState.value.copy(
                                 status = "Sending to ${peer.name}",
                                 transferred = acknowledged,
-                                progress = if (size > 0) (acknowledged * 100 / size).toInt() else 0
+                                progress = if (size > 0) (acknowledged * 100 / size).toInt() else 0,
+                                speedBytesPerSecond = averageSpeed(acknowledged, transferStartedAt),
+                                remainingSeconds = estimateRemaining(size, acknowledged, transferStartedAt)
                             )
                         }
                     }
@@ -197,7 +203,7 @@ object LanTransferManager {
                     output.flush()
                     val result = input.readUTF()
                     if (result != "DONE") error("Receiver could not verify/save the file.")
-                    mutableState.value = mutableState.value.copy(status = "Transfer complete — saved on receiver.", progress = 100, transferred = size)
+                    mutableState.value = mutableState.value.copy(status = "Transfer complete — saved on receiver.", progress = 100, transferred = size, remainingSeconds = 0)
                 }
             } catch (e: Exception) {
                 mutableState.value = mutableState.value.copy(status = "Transfer failed: ${e.message ?: "connection error"}")
@@ -237,6 +243,7 @@ object LanTransferManager {
                 val target = createDownload(name) ?: error("Could not create Downloads/TVBridge file.")
                 val digest = MessageDigest.getInstance("SHA-256")
                 var received = 0L
+                val transferStartedAt = System.currentTimeMillis()
                 try {
                     val destination = if (target.scheme == "file") FileOutputStream(File(target.path!!)) else appContext.contentResolver.openOutputStream(target, "w")
                     destination?.let { raw ->
@@ -255,6 +262,8 @@ object LanTransferManager {
                                     mutableState.value = mutableState.value.copy(
                                         transferred = received,
                                         progress = if (size > 0) (received * 100 / size).toInt() else 100,
+                                        speedBytesPerSecond = averageSpeed(received, transferStartedAt),
+                                        remainingSeconds = estimateRemaining(size, received, transferStartedAt),
                                         status = "Receiving $name"
                                     )
                                 }
@@ -268,7 +277,7 @@ object LanTransferManager {
                     val actual = digest.digest().joinToString("") { "%02x".format(it) }
                     if (!expected.equals(actual, true)) error("File integrity check failed.")
                     output.writeUTF("DONE"); output.flush()
-                    mutableState.value = mutableState.value.copy(status = "Received successfully — saved in Downloads/TVBridge.", progress = 100, transferred = size, incomingName = null, busy = false)
+                    mutableState.value = mutableState.value.copy(status = "Received successfully — saved in Downloads/TVBridge.", progress = 100, transferred = size, speedBytesPerSecond = averageSpeed(size, transferStartedAt), remainingSeconds = 0, incomingName = null, busy = false)
                 } catch (e: Exception) {
                     try { if (target.scheme == "file") File(target.path!!).delete() else appContext.contentResolver.delete(target, null, null) } catch (_: Exception) {}
                     throw e
@@ -293,6 +302,18 @@ object LanTransferManager {
             val file = File(dir, name)
             android.net.Uri.fromFile(file)
         }
+    }
+
+    private fun averageSpeed(bytes: Long, startedAt: Long): Long {
+        val elapsedMs = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+        return bytes * 1000L / elapsedMs
+    }
+
+    private fun estimateRemaining(total: Long, transferred: Long, startedAt: Long): Long? {
+        if (total <= 0L || transferred <= 0L) return null
+        val speed = averageSpeed(transferred, startedAt)
+        if (speed <= 0L) return null
+        return ((total - transferred).coerceAtLeast(0L) / speed)
     }
 
     private fun safeName(value: String): String {
